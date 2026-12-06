@@ -130,7 +130,7 @@ unsafe impl<'vtab> VTab<'vtab> for ArrayTab {
         Ok(true)
     }
 
-    fn open(&mut self) -> Result<ArrayTabCursor<'_>> {
+    fn open(&mut self) -> Result<ArrayTabCursor<'vtab>> {
         Ok(ArrayTabCursor::default())
     }
 }

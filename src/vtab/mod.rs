@@ -298,7 +298,157 @@ pub unsafe trait VTab<'vtab>: Sized + Send {
 
     /// Create a new cursor used for accessing a virtual table.
     /// (See [SQLite doc](https://sqlite.org/vtab.html#the_xopen_method))
-    fn open(&'vtab mut self) -> Result<Self::Cursor>;
+    ///
+    /// `open` borrows `self` only for the duration of the call and cannot hand
+    /// out a `'static` (or `'vtab`) borrow of `self`, because SQLite frees the
+    /// virtual table instance on `xDisconnect`/`xDestroy`.
+    ///
+    /// ```compile_fail
+    /// use rusqlite::Result;
+    /// use rusqlite::vtab::{
+    ///     Context, Filters, IndexInfo, VTab, VTabConnection, VTabCursor, sqlite3_vtab,
+    ///     sqlite3_vtab_cursor,
+    /// };
+    /// use std::borrow::Cow;
+    /// use std::ffi::{CStr, c_int};
+    ///
+    /// #[repr(C)]
+    /// struct StashTab {
+    ///     base: sqlite3_vtab,
+    ///     label: String,
+    /// }
+    /// unsafe impl Send for StashTab {}
+    ///
+    /// #[repr(C)]
+    /// struct StashCursor {
+    ///     base: sqlite3_vtab_cursor,
+    ///     tab: &'static StashTab,
+    /// }
+    ///
+    /// unsafe impl VTabCursor for StashCursor {
+    ///     fn filter(&mut self, _: c_int, _: Option<&CStr>, _: &Filters<'_>) -> Result<()> {
+    ///         Ok(())
+    ///     }
+    ///     fn next(&mut self) -> Result<()> {
+    ///         Ok(())
+    ///     }
+    ///     fn eof(&self) -> bool {
+    ///         true
+    ///     }
+    ///     fn column(&self, _: &mut Context, _: c_int) -> Result<()> {
+    ///         Ok(())
+    ///     }
+    ///     fn rowid(&self) -> Result<i64> {
+    ///         Ok(0)
+    ///     }
+    /// }
+    ///
+    /// unsafe impl VTab<'static> for StashTab {
+    ///     type Aux = ();
+    ///     type Cursor = StashCursor;
+    ///
+    ///     fn connect(
+    ///         _: &mut VTabConnection,
+    ///         _: Option<&()>,
+    ///         _: &[u8],
+    ///         _: &[u8],
+    ///         _: &[u8],
+    ///         _: &[&[u8]],
+    ///     ) -> Result<(Cow<'static, CStr>, Self)> {
+    ///         Ok((
+    ///             Cow::Borrowed(c"CREATE TABLE x(v)"),
+    ///             Self {
+    ///                 base: sqlite3_vtab::default(),
+    ///                 label: String::from("owned"),
+    ///             },
+    ///         ))
+    ///     }
+    ///
+    ///     fn best_index(&self, _: &mut IndexInfo) -> Result<bool> {
+    ///         Ok(true)
+    ///     }
+    ///
+    ///     fn open(&'static mut self) -> Result<Self::Cursor> {
+    ///         Ok(StashCursor {
+    ///             base: sqlite3_vtab_cursor::default(),
+    ///             tab: self,
+    ///         })
+    ///     }
+    /// }
+    /// ```
+    ///
+    /// ```compile_fail
+    /// use rusqlite::Result;
+    /// use rusqlite::vtab::{
+    ///     Context, Filters, IndexInfo, VTab, VTabConnection, VTabCursor, sqlite3_vtab,
+    ///     sqlite3_vtab_cursor,
+    /// };
+    /// use std::borrow::Cow;
+    /// use std::ffi::{CStr, c_int};
+    ///
+    /// #[repr(C)]
+    /// struct StashTab {
+    ///     base: sqlite3_vtab,
+    /// }
+    /// unsafe impl Send for StashTab {}
+    ///
+    /// #[repr(C)]
+    /// struct StashCursor<'vtab> {
+    ///     base: sqlite3_vtab_cursor,
+    ///     tab: &'vtab StashTab,
+    /// }
+    ///
+    /// unsafe impl VTabCursor for StashCursor<'_> {
+    ///     fn filter(&mut self, _: c_int, _: Option<&CStr>, _: &Filters<'_>) -> Result<()> {
+    ///         Ok(())
+    ///     }
+    ///     fn next(&mut self) -> Result<()> {
+    ///         Ok(())
+    ///     }
+    ///     fn eof(&self) -> bool {
+    ///         true
+    ///     }
+    ///     fn column(&self, _: &mut Context, _: c_int) -> Result<()> {
+    ///         Ok(())
+    ///     }
+    ///     fn rowid(&self) -> Result<i64> {
+    ///         Ok(0)
+    ///     }
+    /// }
+    ///
+    /// unsafe impl<'vtab> VTab<'vtab> for StashTab {
+    ///     type Aux = ();
+    ///     type Cursor = StashCursor<'vtab>;
+    ///
+    ///     fn connect(
+    ///         _: &mut VTabConnection,
+    ///         _: Option<&()>,
+    ///         _: &[u8],
+    ///         _: &[u8],
+    ///         _: &[u8],
+    ///         _: &[&[u8]],
+    ///     ) -> Result<(Cow<'static, CStr>, Self)> {
+    ///         Ok((
+    ///             Cow::Borrowed(c"CREATE TABLE x(v)"),
+    ///             Self {
+    ///                 base: sqlite3_vtab::default(),
+    ///             },
+    ///         ))
+    ///     }
+    ///
+    ///     fn best_index(&self, _: &mut IndexInfo) -> Result<bool> {
+    ///         Ok(true)
+    ///     }
+    ///
+    ///     fn open(&mut self) -> Result<StashCursor<'_>> {
+    ///         Ok(StashCursor {
+    ///             base: sqlite3_vtab_cursor::default(),
+    ///             tab: self,
+    ///         })
+    ///     }
+    /// }
+    /// ```
+    fn open(&mut self) -> Result<Self::Cursor>;
 }
 
 /// Read-only virtual table instance trait.
@@ -1300,7 +1450,7 @@ unsafe extern "C" fn rust_open<'vtab, T>(
     pp_cursor: *mut *mut sqlite3_vtab_cursor,
 ) -> c_int
 where
-    T: VTab<'vtab> + 'vtab,
+    T: VTab<'vtab>,
 {
     unsafe {
         match catch_unwind(|| {
@@ -1736,7 +1886,7 @@ mod test {
                 Ok(true)
             }
 
-            fn open(&'vtab mut self) -> Result<Self::Cursor> {
+            fn open(&mut self) -> Result<Self::Cursor> {
                 Ok(SubTypeVTabCursor {
                     base: ffi::sqlite3_vtab_cursor::default(),
                 })
