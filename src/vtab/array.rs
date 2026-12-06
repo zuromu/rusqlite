@@ -44,12 +44,33 @@ const ARRAY_TYPE: &CStr = c"rarray";
 const MODULE_NAME: &CStr = ARRAY_TYPE;
 
 /// Array parameter / pointer
+///
+/// Constructing a pointer with the `"rarray"` tag for another type requires `unsafe`:
+///
+/// ```compile_fail,E0133
+/// #![forbid(unsafe_code)]
+/// use rusqlite::types::ToSqlOutput;
+/// use rusqlite::{Connection, Result};
+/// use std::rc::Rc;
+///
+/// fn main() -> Result<()> {
+///     let db = Connection::open_in_memory()?;
+///     rusqlite::vtab::array::load_module(&db)?;
+///     let buf: Rc<Vec<u8>> = Rc::new(vec![0u8; 1024]);
+///     let tagged = ToSqlOutput::from_rc(buf, c"rarray");
+///     let mut stmt = db.prepare("SELECT value FROM rarray(?1)")?;
+///     let _ = stmt.query([tagged])?;
+///     Ok(())
+/// }
+/// ```
 pub type Array = Rc<Vec<Value>>;
 
 impl ToSql for Array {
     #[inline]
     fn to_sql(&self) -> Result<ToSqlOutput<'_>> {
-        Ok(ToSqlOutput::from_rc(self.clone(), ARRAY_TYPE))
+        // SAFETY: `self` is an `Rc<Vec<Value>>`, matching the `&Vec<Value>`
+        // pointee type expected by `ArrayTabCursor::filter` for `ARRAY_TYPE`.
+        Ok(unsafe { ToSqlOutput::from_rc(self.clone(), ARRAY_TYPE) })
     }
 }
 

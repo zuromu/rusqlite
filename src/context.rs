@@ -44,9 +44,9 @@ pub(super) unsafe fn set_result(
             unsafe { ffi::sqlite3_result_value(ctx, args[i]) };
         }
         #[cfg(feature = "pointer")]
-        ToSqlOutput::Pointer(ref p) => {
-            unsafe { ffi::sqlite3_result_pointer(ctx, p.0.cast_mut(), p.1.as_ptr(), p.2) };
-        }
+        ToSqlOutput::Pointer(ref p) => unsafe {
+            ffi::sqlite3_result_pointer(ctx, p.ptr.cast_mut(), p.ptr_type.as_ptr(), p.destructor);
+        },
     }
     Ok(())
 }

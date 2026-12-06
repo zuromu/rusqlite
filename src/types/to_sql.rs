@@ -4,6 +4,80 @@ use crate::Error;
 use crate::Result;
 use std::borrow::Cow;
 
+/// Pointer value for SQLite's [pointer passing interface](https://sqlite.org/bindptr.html).
+#[cfg(feature = "pointer")]
+#[derive(Clone, Debug)]
+pub struct Pointer {
+    pub(crate) ptr: *const std::ffi::c_void,
+    pub(crate) ptr_type: &'static std::ffi::CStr,
+    pub(crate) destructor: crate::ffi::sqlite3_destructor_type,
+}
+
+#[cfg(feature = "pointer")]
+impl PartialEq for Pointer {
+    fn eq(&self, other: &Self) -> bool {
+        let destructor_eq = match (self.destructor, other.destructor) {
+            (Some(a), Some(b)) => std::ptr::fn_addr_eq(a, b),
+            (None, None) => true,
+            _ => false,
+        };
+        self.ptr == other.ptr && self.ptr_type == other.ptr_type && destructor_eq
+    }
+}
+
+#[cfg(feature = "pointer")]
+impl Pointer {
+    /// Construct a raw pointer value for SQLite's pointer passing interface.
+    ///
+    /// ```compile_fail,E0133
+    /// #![forbid(unsafe_code)]
+    /// use rusqlite::types::Pointer;
+    ///
+    /// let x = 0u8;
+    /// let _ = Pointer::new(&x as *const u8 as *const std::ffi::c_void, c"rarray", None);
+    /// ```
+    ///
+    /// # Safety
+    ///
+    /// - `ptr` must be valid for the reads, writes, and lifetime expected by SQLite
+    ///   or any consumer retrieving `ptr_type`.
+    /// - `ptr_type` must not collide with any pointer type tag used by SQLite,
+    ///   loaded extensions, or virtual tables (such as `"rarray"` or `"fts5_api_ptr"`)
+    ///   that expect a different pointee type, layout, or mutability.
+    /// - If `destructor` is `Some(f)`, calling `f(ptr.cast_mut())` when SQLite
+    ///   finishes with the pointer must be sound.
+    #[must_use]
+    pub unsafe fn new(
+        ptr: *const std::ffi::c_void,
+        ptr_type: &'static std::ffi::CStr,
+        destructor: crate::ffi::sqlite3_destructor_type,
+    ) -> Self {
+        Self {
+            ptr,
+            ptr_type,
+            destructor,
+        }
+    }
+
+    /// Returns the raw pointer passed to SQLite.
+    #[must_use]
+    pub fn as_ptr(&self) -> *const std::ffi::c_void {
+        self.ptr
+    }
+
+    /// Returns the SQLite pointer type tag.
+    #[must_use]
+    pub fn ptr_type(&self) -> &'static std::ffi::CStr {
+        self.ptr_type
+    }
+
+    /// Returns the optional SQLite destructor callback.
+    #[must_use]
+    pub fn destructor(&self) -> crate::ffi::sqlite3_destructor_type {
+        self.destructor
+    }
+}
+
 /// `ToSqlOutput` represents the possible output types for implementers of the
 /// [`ToSql`] trait.
 #[derive(Clone, Debug, PartialEq)]
@@ -25,47 +99,84 @@ pub enum ToSqlOutput<'a> {
     Arg(usize),
 
     /// Pointer passing interface
+    ///
+    /// Safe code cannot construct a `Pointer` variant directly:
+    ///
+    /// ```compile_fail
+    /// #![forbid(unsafe_code)]
+    /// use rusqlite::types::ToSqlOutput;
+    ///
+    /// let x = 0u8;
+    /// let _ = ToSqlOutput::Pointer((&x as *const u8 as *const std::ffi::c_void, c"rarray", None));
+    /// ```
     #[cfg(feature = "pointer")]
-    Pointer(
-        (
-            *const std::ffi::c_void,
-            &'static std::ffi::CStr,
-            crate::ffi::sqlite3_destructor_type,
-        ),
-    ),
+    Pointer(Pointer),
 }
 
 #[cfg(feature = "pointer")]
 impl<'a> ToSqlOutput<'a> {
     /// Pass an `Rc` as a raw pointer to SQLite
     ///
+    /// ```compile_fail,E0133
+    /// #![forbid(unsafe_code)]
+    /// use rusqlite::types::ToSqlOutput;
+    /// use std::rc::Rc;
+    ///
+    /// let buf: Rc<Vec<u8>> = Rc::new(vec![0u8; 1024]);
+    /// let _ = ToSqlOutput::from_rc(buf, c"rarray");
+    /// ```
+    ///
+    /// # Safety
+    ///
+    /// `ptr_type` must not collide with any pointer type tag used by SQLite,
+    /// loaded extensions, or virtual tables (such as `"rarray"` or `"fts5_api_ptr"`)
+    /// that expect a different pointee type, layout, or mutability than `&T`.
+    /// Any consumer retrieving the pointer with `ptr_type` must treat it as `&T`.
+    ///
     /// # Warning
     /// Leak memory if an error happens before the returned pointer is bound to an SQLite statement.
-    pub fn from_rc<T>(rc: std::rc::Rc<T>, ptr_type: &'static std::ffi::CStr) -> ToSqlOutput<'a> {
+    pub unsafe fn from_rc<T>(
+        rc: std::rc::Rc<T>,
+        ptr_type: &'static std::ffi::CStr,
+    ) -> ToSqlOutput<'a> {
         unsafe extern "C" fn free_rc<T>(p: *mut std::ffi::c_void) {
             unsafe {
                 std::rc::Rc::decrement_strong_count(p.cast::<T>());
             }
         }
-        ToSqlOutput::Pointer((
-            std::rc::Rc::into_raw(rc).cast::<std::ffi::c_void>(),
+        ToSqlOutput::Pointer(Pointer {
+            ptr: std::rc::Rc::into_raw(rc).cast::<std::ffi::c_void>(),
             ptr_type,
-            Some(free_rc::<T>),
-        ))
+            destructor: Some(free_rc::<T>),
+        })
     }
 
     /// Pass a `Box` as a raw pointer to SQLite
     ///
+    /// ```compile_fail,E0133
+    /// #![forbid(unsafe_code)]
+    /// use rusqlite::types::ToSqlOutput;
+    ///
+    /// let _ = ToSqlOutput::new_boxed(vec![0u8; 1024], c"rarray");
+    /// ```
+    ///
+    /// # Safety
+    ///
+    /// `ptr_type` must not collide with any pointer type tag used by SQLite,
+    /// loaded extensions, or virtual tables (such as `"rarray"` or `"fts5_api_ptr"`)
+    /// that expect a different pointee type, layout, or mutability than `&T`.
+    /// Any consumer retrieving the pointer with `ptr_type` must treat it as `&T`.
+    ///
     /// # Warning
     /// Leak memory if an error happens before the returned pointer is bound to an SQLite statement.
-    pub fn new_boxed<T>(v: T, ptr_type: &'static std::ffi::CStr) -> ToSqlOutput<'a> {
+    pub unsafe fn new_boxed<T>(v: T, ptr_type: &'static std::ffi::CStr) -> ToSqlOutput<'a> {
         use crate::util::free_boxed_value;
 
-        ToSqlOutput::Pointer((
-            Box::into_raw(Box::new(v)).cast::<std::ffi::c_void>(),
+        ToSqlOutput::Pointer(Pointer {
+            ptr: Box::into_raw(Box::new(v)).cast::<std::ffi::c_void>(),
             ptr_type,
-            Some(free_boxed_value::<T>),
-        ))
+            destructor: Some(free_boxed_value::<T>),
+        })
     }
 }
 
@@ -148,7 +259,7 @@ impl ToSql for ToSqlOutput<'_> {
             #[cfg(feature = "functions")]
             ToSqlOutput::Arg(i) => ToSqlOutput::Arg(i),
             #[cfg(feature = "pointer")]
-            ToSqlOutput::Pointer(p) => ToSqlOutput::Pointer(p),
+            ToSqlOutput::Pointer(ref p) => ToSqlOutput::Pointer(p.clone()),
         })
     }
 }
@@ -609,8 +720,11 @@ mod test {
     #[test]
     fn from_rc() {
         let rc = std::rc::Rc::new("rc".to_owned());
-        if let ToSqlOutput::Pointer((ptr, _, Some(destructor))) = ToSqlOutput::from_rc(rc, c"rc") {
-            unsafe { destructor(ptr.cast_mut()) }
+        if let ToSqlOutput::Pointer(p) = unsafe { ToSqlOutput::from_rc(rc, c"rc") } {
+            assert_eq!(p.ptr_type(), c"rc");
+            if let Some(destructor) = p.destructor() {
+                unsafe { destructor(p.as_ptr().cast_mut()) }
+            }
         }
     }
 
@@ -618,10 +732,11 @@ mod test {
     #[test]
     fn new_boxed() {
         let data = "box".to_owned();
-        if let ToSqlOutput::Pointer((ptr, _, Some(destructor))) =
-            ToSqlOutput::new_boxed(data, c"box")
-        {
-            unsafe { destructor(ptr.cast_mut()) }
+        if let ToSqlOutput::Pointer(p) = unsafe { ToSqlOutput::new_boxed(data, c"box") } {
+            assert_eq!(p.ptr_type(), c"box");
+            if let Some(destructor) = p.destructor() {
+                unsafe { destructor(p.as_ptr().cast_mut()) }
+            }
         }
     }
 }

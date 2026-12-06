@@ -73,6 +73,8 @@ impl ToSql for DateTimeSql {
 pub use self::from_sql::{FromSql, FromSqlError, FromSqlResult};
 #[cfg(any(feature = "functions", feature = "vtab"))]
 pub use self::raw_value::{RawValue, ValueIter, Values};
+#[cfg(feature = "pointer")]
+pub use self::to_sql::Pointer;
 pub use self::to_sql::{ToSql, ToSqlOutput};
 pub use self::value::Value;
 pub use self::value_ref::ValueRef;

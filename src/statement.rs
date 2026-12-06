@@ -648,11 +648,15 @@ impl Statement<'_> {
                 return Err(err!(ffi::SQLITE_MISUSE, "Unsupported value \"{value:?}\""));
             }
             #[cfg(feature = "pointer")]
-            ToSqlOutput::Pointer(p) => {
-                unsafe {
-                    ffi::sqlite3_bind_pointer(ptr, ndx as c_int, p.0.cast_mut(), p.1.as_ptr(), p.2)
-                }
-            }
+            ToSqlOutput::Pointer(p) => unsafe {
+                ffi::sqlite3_bind_pointer(
+                    ptr,
+                    ndx as c_int,
+                    p.ptr.cast_mut(),
+                    p.ptr_type.as_ptr(),
+                    p.destructor,
+                )
+            },
         })
     }
 
