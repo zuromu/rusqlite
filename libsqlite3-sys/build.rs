@@ -195,6 +195,12 @@ mod build_bundled {
         println!("cargo:include={}", include_dir.display());
         println!("cargo:rerun-if-changed={}", source.display());
         println!("cargo:rerun-if-changed=sqlite3/wasm32-wasi-vfs.c");
+        if env::var_os("DOCS_RS").is_some() {
+            // docs.rs builds documentation for many targets on a single Linux
+            // host without a C toolchain for them and asks build scripts to
+            // skip native steps: https://docs.rs/about/builds
+            return;
+        }
         let mut cfg = cc::Build::new();
         cfg.file(&source)
             .flag("-DSQLITE_CORE")
