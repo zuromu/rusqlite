@@ -61,6 +61,12 @@ jobs:
         with: { shared-key: fullBuild }
 
       - run: cargo build --features bundled --workspace --all-targets --verbose
+      - name: docs.rs build without a C toolchain
+        if: matrix.os == 'ubuntu-latest'
+        env:
+          DOCS_RS: 1
+          CC: "false"
+        run: cargo check --features bundled --package libsqlite3-sys
       - run: cargo test --features bundled --workspace --all-targets --verbose
       - run: cargo test --features bundled --workspace --doc --verbose
 

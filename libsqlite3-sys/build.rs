@@ -195,6 +195,13 @@ mod build_bundled {
         println!("cargo:include={}", include_dir.display());
         println!("cargo:rerun-if-changed={}", source.display());
         println!("cargo:rerun-if-changed=sqlite3/wasm32-wasi-vfs.c");
+        println!("cargo:rerun-if-env-changed=DOCS_RS");
+        if env::var_os("DOCS_RS").is_some() {
+            // docs.rs only builds documentation, and it cross-compiles for
+            // targets whose C toolchain it does not have. The Rust bindings
+            // above are all that is needed; skip compiling SQLite.
+            return;
+        }
         let mut cfg = cc::Build::new();
         cfg.file(&source)
             .flag("-DSQLITE_CORE")
