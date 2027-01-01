@@ -63,11 +63,16 @@ impl FromSql for DateTime {
 }
 
 /// UTC time => UTC RFC3339 timestamp
-/// ("YYYY-MM-DDTHH:MM:SS.SSSZ").
+/// ("YYYY-MM-DDTHH:MM:SS.SSS+00:00").
 impl ToSql for Timestamp {
     #[inline]
     fn to_sql(&self) -> Result<ToSqlOutput<'_>> {
-        Ok(ToSqlOutput::from(self.to_string()))
+        let s = self.to_string();
+        // Replace trailing "Z" with "+00:00" for correct SQLite text sorting.
+        // Without this, timestamps with fewer fractional digits sort incorrectly
+        // within the same second because "." (ASCII 46) < "Z" (ASCII 90) in text comparison.
+        let s = s.strip_suffix('Z').unwrap_or(&s).to_owned() + "+00:00";
+        Ok(ToSqlOutput::from(s))
     }
 }
 
@@ -172,7 +177,7 @@ mod test {
         db.execute("INSERT INTO foo (t) VALUES (?1)", [ts])?;
 
         let s: String = db.one_column("SELECT t FROM foo", [])?;
-        assert_eq!("2016-02-23T23:56:04Z", s);
+        assert_eq!("2016-02-23T23:56:04+00:00", s);
         let v: Timestamp = db.one_column("SELECT t FROM foo", [])?;
         assert_eq!(ts, v);
         let v: Timestamp = db.one_column("SELECT i FROM foo", [])?;
